@@ -2,31 +2,41 @@ import { createContext, useContext, useState, useEffect, useCallback } from "rea
 
 const ThemeContext = createContext({ isDark: false, toggle: () => {} });
 
+function readSavedTheme() {
+  try {
+    return localStorage.getItem("fokus-theme");
+  } catch {
+    return null;
+  }
+}
+
 export function ThemeProvider({ children }) {
   const [isDark, setIsDark] = useState(() => {
-    const saved = localStorage.getItem("fokus-theme");
-    if (saved) return saved === "dark";
+    const saved = readSavedTheme();
+    if (saved === "dark" || saved === "light") return saved === "dark";
     return window.matchMedia("(prefers-color-scheme: dark)").matches;
   });
 
   useEffect(() => {
-    document.documentElement.setAttribute("data-theme", isDark ? "dark" : "light");
-    localStorage.setItem("fokus-theme", isDark ? "dark" : "light");
+    const mode = isDark ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", mode);
+    try {
+      localStorage.setItem("fokus-theme", mode);
+    } catch {
+      // Ignore storage failures in restricted browser modes.
+    }
   }, [isDark]);
 
-  // Listen for system preference changes
   useEffect(() => {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const handler = (e) => {
-      if (!localStorage.getItem("fokus-theme")) {
-        setIsDark(e.matches);
-      }
+      if (!readSavedTheme()) setIsDark(e.matches);
     };
     mq.addEventListener("change", handler);
     return () => mq.removeEventListener("change", handler);
   }, []);
 
-  const toggle = useCallback(() => setIsDark(d => !d), []);
+  const toggle = useCallback(() => setIsDark((d) => !d), []);
 
   return (
     <ThemeContext.Provider value={{ isDark, toggle }}>

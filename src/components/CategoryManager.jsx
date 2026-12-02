@@ -1,156 +1,231 @@
-import { useState } from "react";
-import { useTheme } from "../hooks/useTheme.jsx";
+import { useState, useEffect, useRef } from "react";
 import { PRESET_COLORS, MAX_CATEGORIES } from "../lib/constants.js";
-import { getCatStyle } from "../lib/utils.js";
-
-const inp = {
-  width: "100%", padding: "9px 11px", fontSize: 13,
-  border: "1px solid var(--border-input)", borderRadius: "var(--radius-md)",
-  background: "var(--bg-input)", color: "var(--text-primary)", boxSizing: "border-box",
-};
 
 export function CategoryManager({ categories, onSave, onClose }) {
   const [cats, setCats] = useState(categories);
   const [editId, setEditId] = useState(null);
   const [editLabel, setEditLabel] = useState("");
   const [editColor, setEditColor] = useState("");
-  const { isDark } = useTheme();
+  const [editError, setEditError] = useState("");
+  const closeBtnRef = useRef(null);
+
+  useEffect(() => {
+    closeBtnRef.current?.focus();
+  }, []);
 
   function startEdit(cat) {
     setEditId(cat.id);
     setEditLabel(cat.label);
     setEditColor(cat.color);
+    setEditError("");
   }
 
   function saveEdit() {
-    if (!editLabel.trim()) return;
-    setCats(prev => prev.map(c =>
-      c.id === editId ? { ...c, label: editLabel.trim(), color: editColor } : c
-    ));
+    if (!editLabel.trim()) {
+      setEditError("Nama kategori tidak boleh kosong.");
+      return;
+    }
+    setCats((prev) =>
+      prev.map((c) =>
+        c.id === editId
+          ? { ...c, label: editLabel.trim(), color: editColor }
+          : c
+      )
+    );
     setEditId(null);
+    setEditError("");
   }
 
   function addCategory() {
     if (cats.length >= MAX_CATEGORIES) return;
     const id = "cat_" + Date.now();
-    const newCat = { id, label: "Kategori Baru", color: PRESET_COLORS[cats.length % PRESET_COLORS.length] };
-    setCats(prev => [...prev, newCat]);
+    const preset = PRESET_COLORS[cats.length % PRESET_COLORS.length];
+    const newCat = { id, label: "Kategori Baru", color: preset.hex };
+    setCats((prev) => [...prev, newCat]);
     startEdit(newCat);
   }
 
   function deleteCategory(id) {
     if (cats.length <= 1) return;
-    setCats(prev => prev.filter(c => c.id !== id));
+    setCats((prev) => prev.filter((c) => c.id !== id));
     if (editId === id) setEditId(null);
   }
 
-  function handleSave() {
-    onSave(cats);
+  function handleSaveAll() {
+    let finalCats = cats;
+    if (editId && editLabel.trim()) {
+      finalCats = cats.map((c) =>
+        c.id === editId
+          ? { ...c, label: editLabel.trim(), color: editColor }
+          : c
+      );
+    }
+    onSave(finalCats);
     onClose();
   }
 
   return (
-    <div className="overlay" onClick={onClose}>
-      <div className="modal" onClick={e => e.stopPropagation()}>
-        {/* Header */}
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1rem" }}>
-          <h3 style={{ fontSize: 16, fontWeight: 600, color: "var(--text-primary)" }}>Kelola Kategori</h3>
-          <button onClick={onClose} style={{
-            background: "none", border: "none", fontSize: 18, color: "var(--text-secondary)",
-            cursor: "pointer", padding: 4,
-          }}>✕</button>
+    <div
+      className="overlay"
+      onClick={onClose}
+      role="presentation"
+    >
+      <div
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="cat-manager-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="modal-header">
+          <h2 id="cat-manager-title" className="modal-title">
+            Kelola Kategori
+          </h2>
+          <button
+            ref={closeBtnRef}
+            type="button"
+            className="btn-icon"
+            onClick={onClose}
+            aria-label="Tutup dialog kategori"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
         </div>
 
-        {/* Category list */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: "1rem" }}>
-          {cats.map(cat => {
-            const isEditing = editId === cat.id;
-
-            if (isEditing) {
+        <div className="cat-manager-list">
+          {cats.map((cat) => {
+            if (editId === cat.id) {
               return (
-                <div key={cat.id} style={{
-                  padding: 12, background: "var(--bg-hover)", borderRadius: "var(--radius-md)",
-                  border: "1px solid var(--border)", animation: "fadeIn 0.15s ease",
-                }}>
-                  <input value={editLabel} onChange={e => setEditLabel(e.target.value)}
-                    style={{ ...inp, marginBottom: 8 }}
-                    placeholder="Nama kategori..."
-                    autoFocus
-                    onKeyDown={e => e.key === "Enter" && saveEdit()}
-                  />
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
-                    {PRESET_COLORS.map(c => (
-                      <button key={c} onClick={() => setEditColor(c)}
-                        className={`color-preset ${editColor === c ? "active" : ""}`}
-                        style={{ background: c }}
-                      />
-                    ))}
+                <div key={cat.id} className="cat-edit-box">
+                  <div className="field-group">
+                    <label htmlFor="cat-edit-name" className="field-label">
+                      Nama kategori
+                    </label>
+                    <input
+                      id="cat-edit-name"
+                      type="text"
+                      className="field-control"
+                      value={editLabel}
+                      onChange={(e) => {
+                        setEditLabel(e.target.value);
+                        if (editError) setEditError("");
+                      }}
+                      placeholder="Nama kategori..."
+                      autoFocus
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          saveEdit();
+                        }
+                      }}
+                    />
+                    {editError && (
+                      <p className="field-error" role="alert">
+                        {editError}
+                      </p>
+                    )}
                   </div>
-                  <div style={{ display: "flex", gap: 6 }}>
-                    <button onClick={saveEdit} style={{
-                      flex: 1, padding: "6px 12px", fontSize: 12, fontWeight: 600,
-                      background: "var(--accent)", color: "#fff", border: "none",
-                      borderRadius: "var(--radius-sm)", cursor: "pointer",
-                    }}>Simpan</button>
-                    <button onClick={() => setEditId(null)} style={{
-                      padding: "6px 12px", fontSize: 12, background: "transparent",
-                      color: "var(--text-secondary)", border: "1px solid var(--border)",
-                      borderRadius: "var(--radius-sm)", cursor: "pointer",
-                    }}>Batal</button>
+
+                  <div className="field-group">
+                    <span className="field-label">Warna penanda</span>
+                    <div className="color-presets" role="group" aria-label="Pilih warna kategori">
+                      {PRESET_COLORS.map((preset) => (
+                        <button
+                          key={preset.hex}
+                          type="button"
+                          onClick={() => setEditColor(preset.hex)}
+                          className={`color-preset ${editColor === preset.hex ? "active" : ""}`}
+                          style={{ background: preset.hex }}
+                          aria-label={`Pilih warna ${preset.name}`}
+                          aria-pressed={editColor === preset.hex}
+                        />
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="form-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={saveEdit}
+                    >
+                      Terapkan
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => {
+                        setEditId(null);
+                        setEditError("");
+                      }}
+                    >
+                      Batal
+                    </button>
                   </div>
                 </div>
               );
             }
 
             return (
-              <div key={cat.id} style={{
-                display: "flex", alignItems: "center", gap: 10, padding: "8px 12px",
-                background: "var(--bg-card)", border: "1px solid var(--border)",
-                borderRadius: "var(--radius-md)", borderLeft: `4px solid ${cat.color}`,
-                transition: "background 0.15s ease",
-              }}>
-                <span style={{ fontSize: 13, fontWeight: 600, flex: 1, color: "var(--text-primary)" }}>
-                  {cat.label}
-                </span>
-                <button onClick={() => startEdit(cat)} style={{
-                  background: "none", border: "1px solid var(--border)", borderRadius: 6,
-                  padding: "3px 8px", fontSize: 11, color: "var(--text-secondary)", cursor: "pointer",
-                }}>Edit</button>
+              <div key={cat.id} className="cat-row">
+                <span
+                  className="cat-dot"
+                  style={{ background: cat.color, width: 10, height: 10 }}
+                  aria-hidden="true"
+                />
+                <span className="cat-row-name">{cat.label}</span>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => startEdit(cat)}
+                  aria-label={`Edit kategori ${cat.label}`}
+                >
+                  Edit
+                </button>
                 {cats.length > 1 && (
-                  <button onClick={() => deleteCategory(cat.id)} style={{
-                    background: "none", border: "1px solid var(--border)", borderRadius: 6,
-                    padding: "3px 8px", fontSize: 11, color: "var(--danger)", cursor: "pointer",
-                  }}>Hapus</button>
+                  <button
+                    type="button"
+                    className="btn btn-danger-ghost btn-sm"
+                    onClick={() => deleteCategory(cat.id)}
+                    aria-label={`Hapus kategori ${cat.label}`}
+                  >
+                    Hapus
+                  </button>
                 )}
               </div>
             );
           })}
         </div>
 
-        {/* Add button */}
         {cats.length < MAX_CATEGORIES && (
-          <button onClick={addCategory} style={{
-            width: "100%", padding: 8, fontSize: 12, fontWeight: 500,
-            background: "var(--bg-hover)", color: "var(--text-secondary)",
-            border: "1px dashed var(--border-input)", borderRadius: "var(--radius-md)",
-            cursor: "pointer", marginBottom: "1rem",
-          }}>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            style={{ width: "100%", marginBottom: "1rem", borderStyle: "dashed" }}
+            onClick={addCategory}
+          >
             + Tambah Kategori ({cats.length}/{MAX_CATEGORIES})
           </button>
         )}
 
-        {/* Save all */}
-        <div style={{ display: "flex", gap: 8 }}>
-          <button onClick={handleSave} style={{
-            flex: 1, padding: 10, fontSize: 13, fontWeight: 600,
-            background: "var(--accent)", color: "#fff", border: "none",
-            borderRadius: "var(--radius-md)", cursor: "pointer",
-          }}>Simpan Semua</button>
-          <button onClick={onClose} style={{
-            padding: "10px 18px", fontSize: 13, background: "transparent",
-            color: "var(--text-secondary)", border: "1px solid var(--border-input)",
-            borderRadius: "var(--radius-md)", cursor: "pointer",
-          }}>Batal</button>
+        <div className="form-actions">
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={handleSaveAll}
+          >
+            Simpan Perubahan
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={onClose}
+          >
+            Batal
+          </button>
         </div>
       </div>
     </div>

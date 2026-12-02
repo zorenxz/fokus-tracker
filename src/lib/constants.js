@@ -1,50 +1,54 @@
-// ── Static Constants ─────────────────────────────────────────────────────────
-
 export const DEFAULT_CATEGORIES = [
-  { id: "kuliah",     label: "Kuliah",     color: "#1D9E75" },
-  { id: "klien",      label: "Klien",      color: "#378ADD" },
-  { id: "organisasi", label: "Organisasi", color: "#7F77DD" },
+  { id: "kuliah", label: "Kuliah", color: "#15805B" },
+  { id: "klien", label: "Klien", color: "#2563EB" },
+  { id: "organisasi", label: "Organisasi", color: "#7C3AED" },
 ];
 
 export const PRIOS = {
   tinggi: {
     label: "Tinggi",
-    light: { bg: "#FAECE7", text: "#993C1D" },
-    dark:  { bg: "#3D1F14", text: "#F5A589" },
+    light: { bg: "#FCEBE6", text: "#992B15" },
+    dark: { bg: "#3B1B14", text: "#F8A996" },
   },
   sedang: {
     label: "Sedang",
-    light: { bg: "#FAEEDA", text: "#854F0B" },
-    dark:  { bg: "#352A0F", text: "#F5D57A" },
+    light: { bg: "#FBF1DB", text: "#7A4608" },
+    dark: { bg: "#33250C", text: "#F3CE7A" },
   },
   rendah: {
     label: "Rendah",
-    light: { bg: "#EAF3DE", text: "#3B6D11" },
-    dark:  { bg: "#1A2E0F", text: "#A5D67A" },
+    light: { bg: "#EBF5E5", text: "#275917" },
+    dark: { bg: "#192E14", text: "#9DD889" },
   },
 };
 
 export const STATUS_MAP = {
   belum: {
     label: "Belum Mulai",
-    light: { bg: "#f1efe8", text: "#5f5e5a" },
-    dark:  { bg: "#2a2922", text: "#a5a49d" },
+    light: { bg: "#ECEAE2", text: "#4D4B45" },
+    dark: { bg: "#2B2A26", text: "#C2BFB6" },
   },
   proses: {
-    label: "Dalam Proses",
-    light: { bg: "#E6F1FB", text: "#185FA5" },
-    dark:  { bg: "#122640", text: "#7BB5F0" },
+    label: "Sedang dikerjakan",
+    light: { bg: "#E6F1FC", text: "#134D8A" },
+    dark: { bg: "#132740", text: "#8EC0F5" },
   },
   selesai: {
     label: "Selesai",
-    light: { bg: "#EAF3DE", text: "#3B6D11" },
-    dark:  { bg: "#1A2E0F", text: "#A5D67A" },
+    light: { bg: "#EBF5E5", text: "#275917" },
+    dark: { bg: "#192E14", text: "#9DD889" },
   },
 };
 
 export const PRESET_COLORS = [
-  "#1D9E75", "#378ADD", "#7F77DD", "#D85A30", "#BA7517",
-  "#A32D2D", "#2D8EA3", "#E85D9B", "#6366F1", "#059669",
+  { hex: "#15805B", name: "Hijau Zamrud" },
+  { hex: "#2563EB", name: "Biru Kobalt" },
+  { hex: "#7C3AED", name: "Ungu Indigo" },
+  { hex: "#C23B13", name: "Merah Bata" },
+  { hex: "#B45309", name: "Kuning Oker" },
+  { hex: "#BE123C", name: "Merah Mawar" },
+  { hex: "#0E7490", name: "Biru Sian" },
+  { hex: "#475569", name: "Abu Batu" },
 ];
 
 export const EMPTY_TASK = {
@@ -55,7 +59,9 @@ export const EMPTY_TASK = {
   status: "belum",
   notes: "",
   tags: [],
+  subtasks: [],
 };
 
 export const MAX_CATEGORIES = 8;
 export const MAX_TAGS_PER_TASK = 5;
+export const TOUR_STORAGE_KEY = "fokus-tour-v2";

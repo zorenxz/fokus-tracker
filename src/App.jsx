@@ -3,34 +3,62 @@ import { auth, provider } from "./firebase.js";
 import { setDoc, onSnapshot } from "firebase/firestore";
 import { signInWithPopup, signOut, onAuthStateChanged } from "firebase/auth";
 
-import { useTheme } from "./hooks/useTheme.jsx";
 import { useCategories } from "./hooks/useCategories.jsx";
-import { PRIOS, STATUS_MAP, EMPTY_TASK } from "./lib/constants.js";
-import { daysLeft, docRef, getCatStyle } from "./lib/utils.js";
+import { EMPTY_TASK, TOUR_STORAGE_KEY } from "./lib/constants.js";
+import {
+  daysLeft,
+  docRef,
+  parseLocalDate,
+  getTodayISO,
+  normalizeTask,
+} from "./lib/utils.js";
 
 import { ThemeToggle } from "./components/ThemeToggle.jsx";
 import { SearchBar } from "./components/SearchBar.jsx";
 import { ProgressBar } from "./components/ProgressBar.jsx";
-import { TaskCard } from "./components/TaskCard.jsx";
-import { TaskForm } from "./components/TaskForm.jsx";
+import { TaskRow } from "./components/TaskRow.jsx";
+import { TaskModal } from "./components/TaskModal.jsx";
+import { WeeklyView } from "./components/WeeklyView.jsx";
+import { SpotlightTour } from "./components/SpotlightTour.jsx";
 import { CategoryManager } from "./components/CategoryManager.jsx";
 
-// ── Toast system ─────────────────────────────────────────────────────────────
+function readTourDone() {
+  try {
+    return localStorage.getItem(TOUR_STORAGE_KEY) === "done";
+  } catch {
+    return true;
+  }
+}
 
-function ToastContainer({ toasts }) {
+function writeTourDone() {
+  try {
+    localStorage.setItem(TOUR_STORAGE_KEY, "done");
+  } catch {
+    // Ignore storage failures in restricted browser modes.
+  }
+}
+
+function ToastContainer({ toasts, onDismiss }) {
   return (
-    <div style={{ position: "fixed", bottom: 24, right: 24, zIndex: 999, display: "flex", flexDirection: "column", gap: 8, pointerEvents: "none" }}>
-      {toasts.map(t => (
-        <div key={t.id} style={{
-          background: t.type === "error" ? "var(--danger-bg, #fef2f2)" : t.type === "warn" ? "var(--warn-bg, #fffbeb)" : "var(--success-bg, #f0fdf4)",
-          border: `1px solid ${t.type === "error" ? "#fca5a5" : t.type === "warn" ? "#fcd34d" : "#86efac"}`,
-          color: t.type === "error" ? "#dc2626" : t.type === "warn" ? "#d97706" : "#16a34a",
-          padding: "10px 16px", borderRadius: 10, fontSize: 13, fontWeight: 500,
-          boxShadow: "var(--shadow-md)",
-          animation: "slideIn 0.2s ease",
-          pointerEvents: "none",
-        }}>
-          {t.msg}
+    <div className="toast-stack" role="status" aria-live="polite" aria-atomic="false">
+      {toasts.map((t) => (
+        <div
+          key={t.id}
+          className={`toast ${t.type === "error" ? "is-error" : t.type === "warn" ? "is-warn" : ""}`}
+        >
+          <span>{t.msg}</span>
+          {t.actionLabel && t.onAction && (
+            <button
+              type="button"
+              className="toast-action"
+              onClick={() => {
+                t.onAction();
+                onDismiss(t.id);
+              }}
+            >
+              {t.actionLabel}
+            </button>
+          )}
         </div>
       ))}
     </div>
@@ -39,473 +67,877 @@ function ToastContainer({ toasts }) {
 
 function useToast() {
   const [toasts, setToasts] = useState([]);
-  const add = useCallback((msg, type = "success") => {
-    const id = Date.now();
-    setToasts(prev => [...prev, { id, msg, type }]);
-    setTimeout(() => setToasts(prev => prev.filter(t => t.id !== id)), 3500);
+  const timersRef = useRef(new Map());
+
+  const dismiss = useCallback((id) => {
+    const timer = timersRef.current.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      timersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
-  return { toasts, add };
-}
 
-// ── Browser notifications ────────────────────────────────────────────────────
+  const add = useCallback(
+    (msg, type = "success", options = {}) => {
+      const id = Date.now() + Math.random();
+      const duration = options.duration ?? (options.onAction ? 5500 : 3500);
+      setToasts((prev) => [
+        ...prev,
+        {
+          id,
+          msg,
+          type,
+          actionLabel: options.actionLabel,
+          onAction: options.onAction,
+        },
+      ]);
+      const timer = setTimeout(() => dismiss(id), duration);
+      timersRef.current.set(id, timer);
+    },
+    [dismiss]
+  );
 
-async function requestNotifPermission() {
-  if (!("Notification" in window)) return;
-  if (Notification.permission === "default") {
-    await Notification.requestPermission();
-  }
+  return { toasts, add, dismiss };
 }
 
 function checkDeadlineNotifs(tasks, categories) {
   if (!("Notification" in window) || Notification.permission !== "granted") return;
-  const active = tasks.filter(t => t.status !== "selesai" && t.deadline);
-  active.forEach(task => {
+  const active = tasks.filter((t) => t.status !== "selesai" && t.deadline);
+  active.forEach((task) => {
     const d = daysLeft(task.deadline);
-    const cat = categories.find(c => c.id === task.category);
+    const cat = categories.find((c) => c.id === task.category);
+    const suffix = cat ? ` (${cat.label})` : "";
     if (d === 0) {
-      new Notification("⏰ Deadline Hari Ini!", { body: `${task.title} (${cat?.label || ""})`, tag: task.id + "-0" });
+      new Notification("Deadline Hari Ini", {
+        body: `${task.title}${suffix}`,
+        tag: `${task.id}-0`,
+      });
     } else if (d === 1) {
-      new Notification("📅 Deadline Besok", { body: `${task.title} (${cat?.label || ""})`, tag: task.id + "-1" });
+      new Notification("Deadline Besok", {
+        body: `${task.title}${suffix}`,
+        tag: `${task.id}-1`,
+      });
     }
   });
-}
-
-// ── Deadline Alert Banner ────────────────────────────────────────────────────
-
-function DeadlineAlerts({ tasks, categories }) {
-  const { isDark } = useTheme();
-  const urgent = tasks.filter(t => {
-    if (t.status === "selesai") return false;
-    const d = daysLeft(t.deadline);
-    return d !== null && d <= 2;
-  }).sort((a, b) => daysLeft(a.deadline) - daysLeft(b.deadline));
-
-  if (urgent.length === 0) return null;
-
-  return (
-    <div style={{
-      background: isDark ? "#2d2610" : "#fffbeb",
-      border: `1px solid ${isDark ? "#8a6d1b" : "#fcd34d"}`,
-      borderRadius: 12, padding: "12px 14px", marginBottom: "1rem",
-    }}>
-      <p style={{ fontSize: 12, fontWeight: 600, color: isDark ? "#f5d57a" : "#92400e", marginBottom: 6 }}>
-        {urgent.length} tugas mendesak
-      </p>
-      <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-        {urgent.map(t => {
-          const cat = categories.find(c => c.id === t.category);
-          return (
-            <div key={t.id} style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <span style={{ width: 6, height: 6, borderRadius: "50%", background: cat?.color || "#888", flexShrink: 0 }} />
-              <span style={{ fontSize: 12, color: isDark ? "#f5d57a" : "#78350f", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {t.title}
-              </span>
-              <DeadlineSmall deadline={t.deadline} />
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
 }
 
 function DeadlineSmall({ deadline }) {
   const d = daysLeft(deadline);
   if (d === null) return null;
-  const s = { fontSize: 11, fontWeight: 600 };
-  if (d < 0)   return <span style={{ ...s, color: "var(--danger)" }}>Terlewat {Math.abs(d)} hari</span>;
-  if (d === 0) return <span style={{ ...s, color: "#D85A30" }}>Hari ini!</span>;
-  if (d <= 3)  return <span style={{ ...s, color: "#BA7517" }}>{d} hari lagi</span>;
-  return <span style={{ ...s, color: "var(--text-muted)" }}>{d} hari lagi</span>;
+  if (d < 0) return <span className="deadline-badge is-overdue">Terlewat {Math.abs(d)}h</span>;
+  if (d === 0) return <span className="deadline-badge is-today">Hari ini</span>;
+  return <span className="deadline-badge is-soon">{d}h lagi</span>;
 }
 
-// ── Google Icon ──────────────────────────────────────────────────────────────
+function UrgentRailSection({ tasks, categories, onSelectTask }) {
+  const urgent = tasks
+    .filter((t) => {
+      if (t.status === "selesai") return false;
+      const d = daysLeft(t.deadline);
+      return d !== null && d <= 2;
+    })
+    .sort((a, b) => daysLeft(a.deadline) - daysLeft(b.deadline));
+
+  if (urgent.length === 0) return null;
+
+  return (
+    <section className="rail-section" aria-labelledby="urgent-heading">
+      <div className="rail-head">
+        <h2 id="urgent-heading" className="rail-label urgent-title-head">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <polyline points="12 7 12 12 15.5 14" />
+          </svg>
+          <span>Mendesak ({urgent.length})</span>
+        </h2>
+      </div>
+      <div className="urgent-list">
+        {urgent.map((t) => {
+          const cat = categories.find((c) => c.id === t.category);
+          return (
+            <button
+              key={t.id}
+              type="button"
+              className="urgent-row"
+              onClick={() => onSelectTask(t)}
+              title="Klik untuk membuka detail tugas"
+            >
+              <span className="urgent-row-main">
+                <span
+                  className="cat-dot"
+                  style={{ background: cat?.color || "var(--border-strong)" }}
+                  aria-hidden="true"
+                />
+                <span>{t.title}</span>
+              </span>
+              <DeadlineSmall deadline={t.deadline} />
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function ViewSwitcher({ viewMode, onChange }) {
+  return (
+    <div
+      className="view-switcher"
+      role="group"
+      aria-label="Pilih tampilan"
+      data-tour="view-switcher"
+    >
+      <button
+        type="button"
+        className="view-switch-btn"
+        aria-pressed={viewMode === "list"}
+        onClick={() => onChange("list")}
+      >
+        Daftar
+      </button>
+      <button
+        type="button"
+        className="view-switch-btn"
+        aria-pressed={viewMode === "weekly"}
+        onClick={() => onChange("weekly")}
+      >
+        Mingguan
+      </button>
+    </div>
+  );
+}
 
 function GoogleIcon() {
   return (
-    <svg width="18" height="18" viewBox="0 0 18 18">
-      <path fill="#4285F4" d="M17.64 9.2c0-.637-.057-1.251-.164-1.84H9v3.481h4.844c-.209 1.125-.843 2.078-1.796 2.717v2.258h2.908c1.702-1.567 2.684-3.875 2.684-6.615z"/>
-      <path fill="#34A853" d="M9 18c2.43 0 4.467-.806 5.956-2.184l-2.908-2.258c-.806.54-1.837.86-3.048.86-2.344 0-4.328-1.584-5.036-3.711H.957v2.332A8.997 8.997 0 0 0 9 18z"/>
-      <path fill="#FBBC05" d="M3.964 10.707A5.41 5.41 0 0 1 3.682 9c0-.593.102-1.17.282-1.707V4.961H.957A8.996 8.996 0 0 0 0 9c0 1.452.348 2.827.957 4.039l3.007-2.332z"/>
-      <path fill="#EA4335" d="M9 3.58c1.321 0 2.508.454 3.44 1.345l2.582-2.58C13.463.891 11.426 0 9 0A8.997 8.997 0 0 0 .957 4.961L3.964 7.293C4.672 5.163 6.656 3.58 9 3.58z"/>
+    <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+      <path fill="#4285F4" d="M17.64 9.2c0-.637-.057-1.251-.164-1.84H9v3.481h4.844c-.209 1.125-.843 2.078-1.796 2.717v2.258h2.908c1.702-1.567 2.684-3.875 2.684-6.615z" />
+      <path fill="#34A853" d="M9 18c2.43 0 4.467-.806 5.956-2.184l-2.908-2.258c-.806.54-1.837.86-3.048.86-2.344 0-4.328-1.584-5.036-3.711H.957v2.332A8.997 8.997 0 0 0 9 18z" />
+      <path fill="#FBBC05" d="M3.964 10.707A5.41 5.41 0 0 1 3.682 9c0-.593.102-1.17.282-1.707V4.961H.957A8.996 8.996 0 0 0 0 9c0 1.452.348 2.827.957 4.039l3.007-2.332z" />
+      <path fill="#EA4335" d="M9 3.58c1.321 0 2.508.454 3.44 1.345l2.582-2.58C13.463.891 11.426 0 9 0A8.997 8.997 0 0 0 .957 4.961L3.964 7.293C4.672 5.163 6.656 3.58 9 3.58z" />
     </svg>
   );
 }
 
-// ── Login Screen ─────────────────────────────────────────────────────────────
-
 function LoginScreen({ onLogin, loading }) {
   return (
-    <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", padding: "1rem" }}>
-      <div style={{ textAlign: "center", maxWidth: 360, width: "100%", animation: "fadeInUp 0.4s ease" }}>
-        <div style={{ fontSize: 48, marginBottom: "1rem" }}>🎯</div>
-        <h1 style={{ fontSize: 26, fontWeight: 600, marginBottom: 8, color: "var(--text-primary)" }}>Fokus Tracker</h1>
-        <p style={{ fontSize: 14, color: "var(--text-secondary)", marginBottom: "2rem", lineHeight: 1.6 }}>
-          Kelola tugas kuliah, project klien, dan program organisasimu dalam satu tempat.
+    <main className="center-shell">
+      <section className="login-card" aria-labelledby="login-heading">
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.5rem" }}>
+          <span className="brand-mark login-brand">
+            <img src="/logo.png" alt="" width={20} height={20} className="login-logo" />
+            <span>Fokus Tracker</span>
+          </span>
+          <ThemeToggle />
+        </div>
+
+        <h1 id="login-heading" className="brand-mark login-title">
+          Buat kamu yang sering lupa deadline tugas.
+        </h1>
+        <p className="login-desc">
+          Catat tugas kuliah, project klien, dan agenda organisasi di satu papan kerja yang tersinkronisasi dengan akun Google kamu.
         </p>
-        <button onClick={onLogin} disabled={loading} style={{
-          display: "flex", alignItems: "center", justifyContent: "center", gap: 10,
-          width: "100%", padding: "12px 20px", fontSize: 14, fontWeight: 600,
-          background: "var(--bg-card)", color: "var(--text-primary)", border: "1px solid var(--border-input)",
-          borderRadius: 12, cursor: loading ? "not-allowed" : "pointer",
-          opacity: loading ? 0.7 : 1, boxShadow: "var(--shadow-sm)",
-          transition: "box-shadow 0.2s ease, transform 0.15s ease",
-        }}>
+
+        <button
+          type="button"
+          className="btn-google"
+          onClick={onLogin}
+          disabled={loading}
+        >
           <GoogleIcon />
-          {loading ? "Menghubungkan..." : "Masuk dengan Google"}
+          <span>{loading ? "Menghubungkan..." : "Masuk dengan Google"}</span>
         </button>
-        <p style={{ fontSize: 11, color: "var(--text-muted)", marginTop: "1.5rem" }}>
-          Data tersimpan aman di akun Google kamu
+
+        <p className="login-note">
+          Data tersimpan di akun Google milikmu.
         </p>
-      </div>
-    </div>
+      </section>
+    </main>
   );
 }
 
-// ── Shared styles ────────────────────────────────────────────────────────────
+function UserAvatar({ user }) {
+  const [imgError, setImgError] = useState(false);
+  const initial = (user.displayName || user.email || "U").charAt(0).toUpperCase();
 
-const btnSm = {
-  background: "none", border: "1px solid var(--border)", borderRadius: 8,
-  padding: "4px 10px", fontSize: 12, color: "var(--text-secondary)", cursor: "pointer",
-};
+  if (user.photoURL && !imgError) {
+    return (
+      <img
+        src={user.photoURL}
+        alt={`Foto profil ${user.displayName || "pengguna"}`}
+        width={34}
+        height={34}
+        className="user-avatar"
+        onError={() => setImgError(true)}
+      />
+    );
+  }
 
-// ── Main Tracker ─────────────────────────────────────────────────────────────
+  return (
+    <span className="avatar-fallback" aria-hidden="true">
+      {initial}
+    </span>
+  );
+}
 
 function Tracker({ user, toast }) {
-  const { isDark }                       = useTheme();
-  const { categories, saveCategories }   = useCategories(user.uid);
-  const [tasks, setTasks]                = useState([]);
-  const [catFilter, setCatFilter]        = useState("semua");
-  const [stFilter, setStFilter]          = useState("semua");
-  const [search, setSearch]              = useState("");
-  const [showForm, setShowForm]          = useState(false);
-  const [form, setForm]                  = useState({ ...EMPTY_TASK, category: categories[0]?.id || "" });
-  const [editId, setEditId]              = useState(null);
-  const [syncing, setSyncing]            = useState(false);
-  const [loaded, setLoaded]              = useState(false);
+  const { categories, saveCategories } = useCategories(user.uid);
+  const [tasks, setTasks] = useState([]);
+  const [viewMode, setViewMode] = useState("list");
+  const [focusTab, setFocusTab] = useState("active");
+  const [catFilter, setCatFilter] = useState("semua");
+  const [sortBy, setSortBy] = useState("prioritas");
+  const [search, setSearch] = useState("");
+  const [modalState, setModalState] = useState(null);
+  const [syncing, setSyncing] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [reloadTick, setReloadTick] = useState(0);
   const [showCatManager, setShowCatManager] = useState(false);
-  const [showArchive, setShowArchive]    = useState(false);
-  const notifChecked                     = useRef(false);
+  const [showTour, setShowTour] = useState(false);
+  const [notifPermission, setNotifPermission] = useState(() =>
+    "Notification" in window ? Notification.permission : "unsupported"
+  );
 
-  // Realtime task listener
+  const notifChecked = useRef(false);
+  const tourAutoChecked = useRef(false);
+  const searchInputRef = useRef(null);
+  const tasksRef = useRef(tasks);
+  tasksRef.current = tasks;
+
   useEffect(() => {
+    setLoaded(false);
+    setLoadError("");
     const ref = docRef(user.uid, "tasks");
-    const unsub = onSnapshot(ref, snap => {
-      const items = snap.exists() ? (snap.data().items || []) : [];
-      setTasks(items);
-      setLoaded(true);
-    }, err => {
-      console.error(err);
-      setLoaded(true);
-    });
+    const unsub = onSnapshot(
+      ref,
+      (snap) => {
+        const raw = snap.exists() ? snap.data().items || [] : [];
+        setTasks(raw.map(normalizeTask));
+        setLoadError("");
+        setLoaded(true);
+      },
+      (err) => {
+        console.error("Tasks load error:", err);
+        setLoadError("Gagal memuat daftar tugas. Periksa koneksi internet lalu coba lagi.");
+        setLoaded(true);
+      }
+    );
     return unsub;
-  }, [user.uid]);
+  }, [user.uid, reloadTick]);
 
-  // Browser notifications on first load
   useEffect(() => {
     if (!loaded || notifChecked.current) return;
     notifChecked.current = true;
-    requestNotifPermission().then(() => checkDeadlineNotifs(tasks, categories));
+    checkDeadlineNotifs(tasks, categories);
   }, [loaded, tasks, categories]);
 
-  // Ensure form.category is valid when categories change
   useEffect(() => {
-    if (categories.length && !editId) {
-      setForm(f => ({
-        ...f,
-        category: categories.find(c => c.id === f.category) ? f.category : categories[0].id,
-      }));
+    if (!loaded || loadError || tourAutoChecked.current) return;
+    tourAutoChecked.current = true;
+    if (!readTourDone()) {
+      setShowTour(true);
     }
-  }, [categories, editId]);
+  }, [loaded, loadError]);
 
-  // Persist tasks to Firestore
-  const persist = useCallback(async (next) => {
-    setTasks(next);
-    setSyncing(true);
-    try {
-      await setDoc(docRef(user.uid, "tasks"), { items: next });
-    } catch (e) {
-      toast("Gagal menyimpan. Coba lagi.", "error");
-    } finally {
-      setSyncing(false);
+  const openNewModal = useCallback(
+    (prefillDate = "") => {
+      const defaultCat =
+        catFilter !== "semua" ? catFilter : categories[0]?.id || "";
+      setModalState({
+        task: { ...EMPTY_TASK, category: defaultCat, deadline: prefillDate },
+        isEdit: false,
+      });
+    },
+    [catFilter, categories]
+  );
+
+  const openEditModal = useCallback((task) => {
+    setModalState({ task: normalizeTask(task), isEdit: true });
+  }, []);
+
+  const handleCompleteTour = useCallback(() => {
+    writeTourDone();
+    setShowTour(false);
+  }, []);
+
+  useEffect(() => {
+    function handleKeydown(e) {
+      if (e.key === "Escape") {
+        if (e.defaultPrevented) return;
+        if (showTour) {
+          handleCompleteTour();
+          return;
+        }
+        if (showCatManager) {
+          setShowCatManager(false);
+          return;
+        }
+        if (modalState) {
+          setModalState(null);
+          return;
+        }
+        return;
+      }
+
+      if (modalState || showCatManager || showTour) return;
+      const tag = document.activeElement?.tagName;
+      const isTyping = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+      if (isTyping || e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key === "/") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        openNewModal();
+      }
     }
-  }, [user.uid, toast]);
 
-  // Collect all unique tags for autocomplete
+    window.addEventListener("keydown", handleKeydown);
+    return () => window.removeEventListener("keydown", handleKeydown);
+  }, [modalState, showCatManager, showTour, openNewModal, handleCompleteTour]);
+
+  const persist = useCallback(
+    async (next) => {
+      setTasks(next);
+      setSyncing(true);
+      try {
+        await setDoc(docRef(user.uid, "tasks"), { items: next });
+      } catch (e) {
+        console.error("Tasks save error:", e);
+        toast("Gagal menyimpan perubahan. Coba lagi.", "error");
+      } finally {
+        setSyncing(false);
+      }
+    },
+    [user.uid, toast]
+  );
+
   const allTags = useMemo(() => {
     const set = new Set();
-    tasks.forEach(t => (t.tags || []).forEach(tag => set.add(tag)));
+    tasks.forEach((t) => (t.tags || []).forEach((tag) => set.add(tag)));
     return [...set].sort();
   }, [tasks]);
 
-  function handleSave() {
-    if (!form.title.trim()) return;
-    if (editId) {
-      persist(tasks.map(t => t.id === editId ? { ...form, id: editId, createdAt: t.createdAt } : t));
-      toast("Tugas berhasil diperbarui ✓");
-      setEditId(null);
+  function handleSaveTask(cleaned) {
+    if (modalState?.isEdit) {
+      const editId = modalState.task.id;
+      persist(
+        tasks.map((t) =>
+          t.id === editId ? { ...cleaned, id: editId, createdAt: t.createdAt } : t
+        )
+      );
+      toast("Tugas berhasil diperbarui");
     } else {
-      persist([...tasks, { ...form, id: Date.now().toString(), createdAt: new Date().toISOString() }]);
-      toast("Tugas berhasil ditambahkan ✓");
+      persist([
+        ...tasks,
+        { ...cleaned, id: Date.now().toString(), createdAt: new Date().toISOString() },
+      ]);
+      toast("Tugas berhasil ditambahkan");
     }
-    setForm({ ...EMPTY_TASK, category: categories[0]?.id || "" });
-    setShowForm(false);
+    setModalState(null);
   }
 
-  function handleEdit(task) {
-    setForm({ ...task, tags: task.tags || [] });
-    setEditId(task.id);
-    setShowForm(true);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+  function handleToggleComplete(id) {
+    const target = tasks.find((t) => t.id === id);
+    if (!target) return;
+    const prevStatus = target.status;
+    const nextStatus = prevStatus === "selesai" ? "belum" : "selesai";
+
+    persist(tasks.map((t) => (t.id === id ? { ...t, status: nextStatus } : t)));
+
+    if (nextStatus === "selesai") {
+      toast(`"${target.title}" selesai`, "success", {
+        actionLabel: "Urungkan",
+        onAction: () => {
+          persist(
+            tasksRef.current.map((t) =>
+              t.id === id ? { ...t, status: prevStatus } : t
+            )
+          );
+        },
+      });
+    } else {
+      toast("Tugas dibuka kembali");
+    }
+  }
+
+  function handleToggleSubtask(taskId, subtaskId) {
+    persist(
+      tasks.map((t) => {
+        if (t.id !== taskId) return t;
+        return {
+          ...t,
+          subtasks: (t.subtasks || []).map((st) =>
+            st.id === subtaskId ? { ...st, done: !st.done } : st
+          ),
+        };
+      })
+    );
+  }
+
+  function handleScheduleToday(taskId) {
+    const todayISO = getTodayISO();
+    persist(
+      tasks.map((t) => (t.id === taskId ? { ...t, deadline: todayISO } : t))
+    );
+    toast("Dijadwalkan untuk hari ini");
   }
 
   function handleDelete(id) {
-    if (!window.confirm("Hapus tugas ini?")) return;
-    persist(tasks.filter(t => t.id !== id));
-    toast("Tugas dihapus", "warn");
+    const removed = tasks.find((t) => t.id === id);
+    if (!removed) return;
+    persist(tasks.filter((t) => t.id !== id));
+    toast(`"${removed.title}" dihapus`, "warn", {
+      actionLabel: "Urungkan",
+      onAction: () => {
+        const current = tasksRef.current;
+        if (current.some((t) => t.id === removed.id)) return;
+        persist([...current, removed]);
+        toast("Tugas dikembalikan");
+      },
+    });
   }
 
-  function handleCycle(id) {
-    const order = ["belum", "proses", "selesai"];
-    const updated = tasks.map(t => {
-      if (t.id !== id) return t;
-      const next = order[(order.indexOf(t.status) + 1) % 3];
-      toast(`Status → ${STATUS_MAP[next].label}`);
-      return { ...t, status: next };
-    });
-    persist(updated);
+  async function handleEnableNotif() {
+    if (!("Notification" in window)) return;
+    const result = await Notification.requestPermission();
+    setNotifPermission(result);
+    if (result === "granted") {
+      toast("Pengingat deadline aktif");
+      checkDeadlineNotifs(tasks, categories);
+    } else {
+      toast("Izin notifikasi ditolak browser", "warn");
+    }
   }
 
-  // Filter + sort
-  const filtered = tasks
-    .filter(t => catFilter === "semua" || t.category === catFilter)
-    .filter(t => stFilter === "semua" || t.status === stFilter)
-    .filter(t => {
-      if (!search) return true;
-      const q = search.toLowerCase();
-      return (
-        t.title.toLowerCase().includes(q) ||
-        (t.notes || "").toLowerCase().includes(q) ||
-        (t.tags || []).some(tag => tag.toLowerCase().includes(q))
-      );
-    })
-    .sort((a, b) => {
-      const p = { tinggi: 0, sedang: 1, rendah: 2 };
-      if (p[a.priority] !== p[b.priority]) return p[a.priority] - p[b.priority];
-      if (a.deadline && b.deadline) return new Date(a.deadline) - new Date(b.deadline);
-      return a.deadline ? -1 : 1;
-    });
+  const ensureListMode = useCallback(() => {
+    setViewMode("list");
+  }, []);
 
-  // Split into active and done
-  const activeTasks = filtered.filter(t => t.status !== "selesai");
-  const doneTasks = filtered.filter(t => t.status === "selesai");
+  function resetAllFilters() {
+    setCatFilter("semua");
+    setSearch("");
+    setFocusTab("active");
+  }
 
-  const counts = {
-    total:   tasks.length,
-    urgent:  tasks.filter(t => t.priority === "tinggi" && t.status !== "selesai").length,
-    proses:  tasks.filter(t => t.status === "proses").length,
-    selesai: tasks.filter(t => t.status === "selesai").length,
-  };
+  const todayISO = getTodayISO();
+  const counts = useMemo(() => {
+    const today = tasks.filter(
+      (t) => t.status !== "selesai" && t.deadline && t.deadline <= todayISO
+    ).length;
+    const active = tasks.filter((t) => t.status !== "selesai").length;
+    const done = tasks.filter((t) => t.status === "selesai").length;
+    return { today, active, done };
+  }, [tasks, todayISO]);
 
-  if (!loaded) return (
-    <div style={{ display: "flex", alignItems: "center", justifyContent: "center", padding: "4rem" }}>
-      <p style={{ color: "var(--text-secondary)", fontSize: 14 }}>Memuat data...</p>
-    </div>
-  );
+  const hasActiveFilters = catFilter !== "semua" || Boolean(search.trim());
+
+  const listTasks = useMemo(() => {
+    const prioRank = { tinggi: 0, sedang: 1, rendah: 2 };
+    const query = search.trim().toLowerCase().replace(/^#/, "");
+
+    return tasks
+      .filter((t) => {
+        if (focusTab === "today") {
+          return t.status !== "selesai" && Boolean(t.deadline) && t.deadline <= todayISO;
+        }
+        if (focusTab === "active") return t.status !== "selesai";
+        return t.status === "selesai";
+      })
+      .filter((t) => catFilter === "semua" || t.category === catFilter)
+      .filter((t) => {
+        if (!query) return true;
+        return (
+          t.title.toLowerCase().includes(query) ||
+          (t.notes || "").toLowerCase().includes(query) ||
+          (t.tags || []).some((tag) => tag.toLowerCase().includes(query))
+        );
+      })
+      .sort((a, b) => {
+        const dateA = parseLocalDate(a.deadline)?.getTime() ?? Infinity;
+        const dateB = parseLocalDate(b.deadline)?.getTime() ?? Infinity;
+
+        if (sortBy === "deadline") {
+          if (dateA !== dateB) return dateA - dateB;
+          return (prioRank[a.priority] ?? 1) - (prioRank[b.priority] ?? 1);
+        }
+        if (sortBy === "terbaru") {
+          return (b.createdAt || "").localeCompare(a.createdAt || "");
+        }
+        if ((prioRank[a.priority] ?? 1) !== (prioRank[b.priority] ?? 1)) {
+          return (prioRank[a.priority] ?? 1) - (prioRank[b.priority] ?? 1);
+        }
+        return dateA - dateB;
+      });
+  }, [tasks, focusTab, catFilter, search, sortBy, todayISO]);
+
+  if (!loaded) {
+    return (
+      <main className="center-shell" role="status" aria-live="polite">
+        <p style={{ color: "var(--text-secondary)", fontSize: "0.9375rem", fontWeight: 500 }}>
+          Memuat daftar tugas...
+        </p>
+      </main>
+    );
+  }
 
   return (
-    <div style={{ maxWidth: 680, margin: "0 auto", padding: "1.5rem 1rem 4rem" }}>
-      {/* ── Header ──────────────────────────────────────────────────────── */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "1.5rem" }}>
-        <div>
-          <h1 style={{ fontSize: 20, fontWeight: 600, color: "var(--text-primary)" }}>Fokus Tracker</h1>
-          <p style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 2 }}>Halo, {user.displayName?.split(" ")[0]}</p>
-        </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          {syncing && <span style={{ fontSize: 11, color: "var(--text-muted)" }}>Menyimpan...</span>}
-          <ThemeToggle />
-          <img src={user.photoURL} alt="" width={32} height={32}
-            style={{ borderRadius: "50%", border: "2px solid var(--border)" }} />
-          <button onClick={() => signOut(auth)} style={{ ...btnSm, fontSize: 11 }}>Keluar</button>
-        </div>
-      </div>
+    <>
+      <a href="#main-content" className="skip-link">
+        Langsung ke daftar tugas
+      </a>
 
-      {/* ── Deadline Alerts ─────────────────────────────────────────────── */}
-      <DeadlineAlerts tasks={tasks} categories={categories} />
-
-      {/* ── Stats Cards ─────────────────────────────────────────────────── */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0,1fr))", gap: 8, marginBottom: "1rem" }}>
-        {[
-          { label: "Total",        value: counts.total,   color: "var(--text-primary)" },
-          { label: "Prioritas ↑",  value: counts.urgent,  color: "#D85A30" },
-          { label: "Dalam Proses", value: counts.proses,  color: isDark ? "#7BB5F0" : "#185FA5" },
-          { label: "Selesai",      value: counts.selesai, color: isDark ? "#A5D67A" : "#3B6D11" },
-        ].map(s => (
-          <div key={s.label} style={{
-            background: "var(--bg-card)", border: "1px solid var(--border)",
-            borderRadius: 10, padding: "10px 12px",
-            transition: "background 0.2s ease, border-color 0.2s ease",
-          }}>
-            <p style={{ margin: 0, fontSize: 11, color: "var(--text-secondary)", fontWeight: 500 }}>{s.label}</p>
-            <p style={{ margin: "3px 0 0", fontSize: 22, fontWeight: 600, color: s.color }}>{s.value}</p>
+      <div className="app-frame">
+        <header className="top-bar">
+          <div className="top-bar-brand">
+            <h1 className="brand-mark">
+              Fokus Tracker<span className="brand-dot" aria-hidden="true" />
+            </h1>
+            <p className="top-bar-sub">
+              Halo, {user.displayName?.split(" ")[0] || "Pengguna"}
+            </p>
           </div>
-        ))}
-      </div>
 
-      {/* ── Progress Bar ────────────────────────────────────────────────── */}
-      <ProgressBar tasks={tasks} categories={categories} />
+          <div className="top-bar-center">
+            <ViewSwitcher viewMode={viewMode} onChange={setViewMode} />
+          </div>
 
-      {/* ── Search Bar ──────────────────────────────────────────────────── */}
-      <div style={{ marginBottom: "0.75rem" }}>
-        <SearchBar value={search} onChange={setSearch} />
-      </div>
-
-      {/* ── Category Filter + Buttons ───────────────────────────────────── */}
-      <div style={{ display: "flex", gap: 6, marginBottom: 8, alignItems: "center", flexWrap: "wrap" }}>
-        {[{ id: "semua", label: "Semua", color: null }, ...categories].map(c => {
-          const active = catFilter === c.id;
-          const catStyle = c.color ? getCatStyle(c.color, isDark) : null;
-          return (
-            <button key={c.id} onClick={() => setCatFilter(c.id)} style={{
-              padding: "5px 14px", fontSize: 12, borderRadius: 999, cursor: "pointer", fontWeight: active ? 600 : 400,
-              border: active && catStyle ? `1.5px solid ${c.color}` : active ? "1.5px solid var(--text-primary)" : "1px solid var(--border-input)",
-              background: active && catStyle ? catStyle.bg : active ? "var(--bg-hover)" : "transparent",
-              color: active && catStyle ? catStyle.text : active ? "var(--text-primary)" : "var(--text-secondary)",
-              transition: "all 0.15s ease",
-            }}>
-              {c.label}
+          <div className="top-bar-actions">
+            {syncing && (
+              <span className="sync-indicator" role="status" aria-live="polite">
+                Menyimpan...
+              </span>
+            )}
+            <button
+              type="button"
+              className="btn btn-primary desktop-add-btn"
+              data-tour="add-task"
+              onClick={() => openNewModal()}
+            >
+              + Tambah Tugas
             </button>
-          );
-        })}
-        <div style={{ flex: 1 }} />
-        <button onClick={() => setShowCatManager(true)} style={{ ...btnSm, fontSize: 11, padding: "5px 10px" }}
-          title="Kelola Kategori">
-          ⚙
-        </button>
-        <button onClick={() => { setForm({ ...EMPTY_TASK, category: categories[0]?.id || "" }); setEditId(null); setShowForm(v => !v); }} style={{
-          padding: "6px 16px", fontSize: 12, fontWeight: 600,
-          background: showForm && !editId ? "var(--bg-hover)" : "var(--accent)",
-          color: showForm && !editId ? "var(--text-secondary)" : "#fff",
-          border: "none", borderRadius: 10, cursor: "pointer",
-          transition: "all 0.15s ease",
-        }}>
-          {showForm && !editId ? "✕ Tutup" : "+ Tambah"}
-        </button>
-      </div>
-
-      {/* ── Status Filter ───────────────────────────────────────────────── */}
-      <div style={{ display: "flex", gap: 5, marginBottom: "1rem", flexWrap: "wrap" }}>
-        {[
-          { key: "semua",   label: "Semua" },
-          { key: "belum",   label: "Belum Mulai" },
-          { key: "proses",  label: "Dalam Proses" },
-          { key: "selesai", label: "Selesai" },
-        ].map(s => {
-          const active = stFilter === s.key;
-          return (
-            <button key={s.key} onClick={() => setStFilter(s.key)} style={{
-              padding: "4px 12px", fontSize: 11, borderRadius: 999, cursor: "pointer",
-              border: active ? "1px solid var(--text-primary)" : "1px solid var(--border-input)",
-              background: active ? "var(--text-primary)" : "transparent",
-              color: active ? "var(--bg-primary)" : "var(--text-secondary)",
-              fontWeight: active ? 500 : 400,
-              transition: "all 0.15s ease",
-            }}>
-              {s.label}
+            <ThemeToggle />
+            <UserAvatar user={user} />
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => signOut(auth)}
+            >
+              Keluar
             </button>
-          );
-        })}
-      </div>
+          </div>
+        </header>
 
-      {/* ── Task Form ───────────────────────────────────────────────────── */}
-      {showForm && (
-        <TaskForm
-          form={form} setForm={setForm} onSave={handleSave}
-          onCancel={() => { setShowForm(false); setEditId(null); setForm({ ...EMPTY_TASK, category: categories[0]?.id || "" }); }}
-          isEdit={!!editId} categories={categories} allTags={allTags}
-        />
-      )}
-
-      {/* ── Active Tasks ────────────────────────────────────────────────── */}
-      {activeTasks.length === 0 && doneTasks.length === 0 ? (
-        <div style={{ textAlign: "center", padding: "3rem 1rem" }}>
-          <p style={{ fontSize: 14, color: "var(--text-secondary)" }}>
-            {tasks.length === 0 ? 'Belum ada tugas. Klik "+ Tambah" untuk mulai!' : "Tidak ada tugas dengan filter ini."}
-          </p>
+        <div className="mobile-switcher-bar">
+          <ViewSwitcher viewMode={viewMode} onChange={setViewMode} />
         </div>
-      ) : (
-        <>
-          <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
-            {activeTasks.map((task, i) => (
-              <TaskCard
-                key={task.id} task={task}
-                category={categories.find(c => c.id === task.category)}
-                onEdit={handleEdit} onDelete={handleDelete} onCycle={handleCycle}
-                animDelay={i}
+
+        {viewMode === "weekly" ? (
+          <WeeklyView
+            tasks={tasks}
+            categories={categories}
+            catFilter={catFilter}
+            onCatFilter={setCatFilter}
+            search={search}
+            onSearch={setSearch}
+            searchInputRef={searchInputRef}
+            onOpenCatManager={() => setShowCatManager(true)}
+            onAddForDate={(isoDate) => openNewModal(isoDate)}
+            onEditTask={openEditModal}
+            onToggleComplete={handleToggleComplete}
+            onScheduleToday={handleScheduleToday}
+          />
+        ) : (
+          <div className="canvas-layout">
+            <aside className="canvas-rail" aria-label="Ringkasan dan kategori">
+              <ProgressBar tasks={tasks} categories={categories} />
+
+              <UrgentRailSection
+                tasks={tasks}
+                categories={categories}
+                onSelectTask={openEditModal}
               />
-            ))}
-          </div>
 
-          {/* ── Archive Section (Selesai) ──────────────────────────────── */}
-          {doneTasks.length > 0 && (
-            <div style={{ marginTop: activeTasks.length > 0 ? "1rem" : 0 }}>
-              <button className="archive-toggle" onClick={() => setShowArchive(v => !v)}>
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"
-                  strokeLinecap="round" strokeLinejoin="round"
-                  style={{ transform: showArchive ? "rotate(90deg)" : "rotate(0deg)" }}>
-                  <polyline points="9 18 15 12 9 6"/>
-                </svg>
-                {doneTasks.length} tugas selesai
-              </button>
-              {showArchive && (
-                <div style={{ display: "flex", flexDirection: "column", gap: 7, animation: "fadeIn 0.2s ease" }}>
-                  {doneTasks.map((task, i) => (
-                    <TaskCard
-                      key={task.id} task={task}
-                      category={categories.find(c => c.id === task.category)}
-                      onEdit={handleEdit} onDelete={handleDelete} onCycle={handleCycle}
+              <section
+                className="rail-section"
+                aria-labelledby="cat-filter-heading"
+                data-tour="categories"
+              >
+                <div className="rail-head">
+                  <h2 id="cat-filter-heading" className="rail-label">
+                    Kategori
+                  </h2>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setShowCatManager(true)}
+                  >
+                    Atur
+                  </button>
+                </div>
+
+                <nav className="cat-nav" aria-label="Filter berdasarkan kategori">
+                  <button
+                    type="button"
+                    className="cat-nav-btn"
+                    aria-pressed={catFilter === "semua"}
+                    onClick={() => setCatFilter("semua")}
+                  >
+                    <span className="cat-nav-left">
+                      <span>Semua</span>
+                    </span>
+                    <span className="cat-nav-count">{tasks.length}</span>
+                  </button>
+
+                  {categories.map((cat) => {
+                    const count = tasks.filter((t) => t.category === cat.id).length;
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        className="cat-nav-btn"
+                        aria-pressed={catFilter === cat.id}
+                        onClick={() => setCatFilter(cat.id)}
+                      >
+                        <span className="cat-nav-left">
+                          <span
+                            className="cat-dot"
+                            style={{ background: cat.color }}
+                            aria-hidden="true"
+                          />
+                          <span>{cat.label}</span>
+                        </span>
+                        <span className="cat-nav-count">{count}</span>
+                      </button>
+                    );
+                  })}
+                </nav>
+              </section>
+            </aside>
+
+            <main id="main-content" className="canvas-main">
+              <div className="focus-bar" data-tour="focus-area">
+                <div className="focus-tabs" role="group" aria-label="Filter fokus tugas">
+                  <button
+                    type="button"
+                    className="focus-tab"
+                    aria-pressed={focusTab === "today"}
+                    onClick={() => setFocusTab("today")}
+                  >
+                    <span>Hari Ini</span>
+                    {counts.today > 0 && (
+                      <span className="focus-badge is-accent">{counts.today}</span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    className="focus-tab"
+                    aria-pressed={focusTab === "active"}
+                    onClick={() => setFocusTab("active")}
+                  >
+                    <span>Semua Aktif</span>
+                    <span className="focus-badge">{counts.active}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="focus-tab"
+                    aria-pressed={focusTab === "done"}
+                    onClick={() => setFocusTab("done")}
+                  >
+                    <span>Selesai</span>
+                    <span className="focus-badge">{counts.done}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="utility-bar">
+                <SearchBar
+                  value={search}
+                  onChange={setSearch}
+                  inputRef={searchInputRef}
+                />
+
+                <label htmlFor="task-sort" className="sr-only">
+                  Urutkan tugas
+                </label>
+                <select
+                  id="task-sort"
+                  className="sort-select"
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value)}
+                >
+                  <option value="prioritas">Urut: Prioritas</option>
+                  <option value="deadline">Urut: Deadline terdekat</option>
+                  <option value="terbaru">Urut: Terbaru</option>
+                </select>
+
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={resetAllFilters}
+                  >
+                    Reset Filter
+                  </button>
+                )}
+              </div>
+
+              {loadError ? (
+                <div className="state-box is-error" role="alert">
+                  <h2 className="state-title">Gagal memuat data</h2>
+                  <p className="state-desc">{loadError}</p>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => setReloadTick((n) => n + 1)}
+                  >
+                    Coba Muat Ulang
+                  </button>
+                </div>
+              ) : listTasks.length === 0 ? (
+                <div className="state-box">
+                  <h2 className="state-title">
+                    {tasks.length === 0
+                      ? "Belum ada tugas tersimpan"
+                      : focusTab === "today"
+                        ? "Tidak ada tenggat hari ini"
+                        : focusTab === "done"
+                          ? "Belum ada tugas selesai"
+                          : "Tidak ada tugas yang cocok"}
+                  </h2>
+                  <p className="state-desc">
+                    {tasks.length === 0
+                      ? "Mulai dengan mencatat satu tugas penting beserta tanggalnya."
+                      : focusTab === "today" && !hasActiveFilters
+                        ? "Semua tugas yang jatuh tempo hari ini sudah beres."
+                        : "Coba ubah kata kunci pencarian atau tampilkan semua tugas aktif."}
+                  </p>
+                  {tasks.length === 0 ? (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => openNewModal()}
+                    >
+                      + Buat Tugas Pertama
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={resetAllFilters}
+                    >
+                      Lihat Semua Aktif
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="task-list-open">
+                  {listTasks.map((task, i) => (
+                    <TaskRow
+                      key={task.id}
+                      task={task}
+                      category={categories.find((c) => c.id === task.category)}
+                      onToggleComplete={handleToggleComplete}
+                      onToggleSubtask={handleToggleSubtask}
+                      onEdit={openEditModal}
+                      onDelete={handleDelete}
                       animDelay={i}
                     />
                   ))}
                 </div>
               )}
-            </div>
-          )}
-        </>
+            </main>
+          </div>
+        )}
+
+        <footer className="app-footer">
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setShowTour(true)}
+            >
+              Panduan singkat
+            </button>
+            {notifPermission === "default" && (
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={handleEnableNotif}
+                title="Aktifkan notifikasi browser untuk deadline"
+              >
+                Aktifkan Pengingat
+              </button>
+            )}
+          </div>
+          <span className="shortcut-hints">
+            <span>
+              <kbd className="kbd">/</kbd> Cari
+            </span>
+            <span>
+              <kbd className="kbd">N</kbd> Tugas baru
+            </span>
+          </span>
+        </footer>
+      </div>
+
+      <div className="mobile-fab-wrap">
+        <button
+          type="button"
+          className="btn btn-primary mobile-fab"
+          data-tour="add-task"
+          onClick={() => openNewModal()}
+        >
+          + Tambah Tugas
+        </button>
+      </div>
+
+      {modalState && (
+        <TaskModal
+          initialTask={modalState.task}
+          isEdit={modalState.isEdit}
+          categories={categories}
+          allTags={allTags}
+          onSave={handleSaveTask}
+          onClose={() => setModalState(null)}
+        />
       )}
 
-      {/* ── Footer ─────────────────────────────────────────────────────── */}
-      <footer style={{ marginTop: "2.5rem", paddingTop: "1.25rem", borderTop: "1px solid var(--border)", textAlign: "center" }}>
-        <p style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 4, letterSpacing: "0.02em" }}>
-          Klik badge status untuk mengubah
-        </p>
-        <p style={{ fontSize: 10, color: "var(--text-muted)", opacity: 0.6, letterSpacing: "0.05em" }}>
-          Fokus Tracker v1.1 (yes with &quot;k&quot;)
-        </p>
-      </footer>
-
-      {/* ── Category Manager Modal ──────────────────────────────────────── */}
       {showCatManager && (
         <CategoryManager
           categories={categories}
-          onSave={saveCategories}
+          onSave={async (nextCats) => {
+            const ok = await saveCategories(nextCats);
+            toast(
+              ok ? "Kategori berhasil disimpan" : "Gagal menyimpan kategori",
+              ok ? "success" : "error"
+            );
+          }}
           onClose={() => setShowCatManager(false)}
         />
       )}
-    </div>
+
+      <SpotlightTour
+        isOpen={showTour}
+        onComplete={handleCompleteTour}
+        onEnsureListMode={ensureListMode}
+      />
+    </>
   );
 }
 
-// ── Root App ─────────────────────────────────────────────────────────────────
-
 export default function App() {
-  const [user, setUser]                 = useState(null);
-  const [authLoading, setAuthLoading]   = useState(true);
+  const [user, setUser] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
   const [loginLoading, setLoginLoading] = useState(false);
-  const { toasts, add: toast }          = useToast();
+  const { toasts, add: toast, dismiss } = useToast();
 
   useEffect(() => {
-    return onAuthStateChanged(auth, u => {
+    return onAuthStateChanged(auth, (u) => {
       setUser(u);
       setAuthLoading(false);
     });
@@ -523,19 +955,24 @@ export default function App() {
     }
   }
 
-  if (authLoading) return (
-    <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center" }}>
-      <p style={{ color: "var(--text-secondary)", fontSize: 14 }}>Memuat...</p>
-    </div>
-  );
+  if (authLoading) {
+    return (
+      <main className="center-shell" role="status" aria-live="polite">
+        <p style={{ color: "var(--text-secondary)", fontSize: "0.9375rem" }}>
+          Memuat sesi...
+        </p>
+      </main>
+    );
+  }
 
   return (
     <>
-      {user
-        ? <Tracker user={user} toast={toast} />
-        : <LoginScreen onLogin={handleLogin} loading={loginLoading} />
-      }
-      <ToastContainer toasts={toasts} />
+      {user ? (
+        <Tracker user={user} toast={toast} />
+      ) : (
+        <LoginScreen onLogin={handleLogin} loading={loginLoading} />
+      )}
+      <ToastContainer toasts={toasts} onDismiss={dismiss} />
     </>
   );
 }
